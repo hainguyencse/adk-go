@@ -17,6 +17,8 @@ package skilltoolset
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"google.golang.org/adk/agent"
 	"google.golang.org/adk/internal/utils"
@@ -168,7 +170,8 @@ func (ts *SkillToolset) Tools(ctx agent.ReadonlyContext) ([]tool.Tool, error) {
 		existing[t.Name()] = true
 	}
 
-	for name := range additionalToolNames {
+	sortedToolNames := slices.Sorted(maps.Keys(additionalToolNames))
+	for _, name := range sortedToolNames {
 		t, ok := candidates[name]
 		if !ok {
 			continue
