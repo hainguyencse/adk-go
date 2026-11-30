@@ -16,6 +16,7 @@
 package skilltool
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 
@@ -34,11 +35,9 @@ func ActivatedSkillsStateKey(agentName string) string {
 // state so that SkillToolset.Tools() can later resolve adk_additional_tools.
 // It silently no-ops when ctx is incomplete (e.g. in unit tests).
 //
-// The set is stored as map[string]any{skillName: true} rather than a list.
-// Parallel tool calls each get their own state delta, and those deltas are
-// deep-merged afterwards: maps are merged key by key, while a list from one
-// call would overwrite the list from another, losing activations when several
-// load_skill calls run in the same model response.
+// Store activation positions by skill name so parallel tool calls can merge
+// their state deltas without losing activations. Skills in the same batch can
+// share a position and are ordered by name.
 func recordActivation(ctx tool.Context, skillName string) {
 	if ctx == nil {
 		return
@@ -54,28 +53,38 @@ func recordActivation(ctx tool.Context, skillName string) {
 	}
 	stateKey := ActivatedSkillsStateKey(agentName)
 	existing, _ := ctx.State().Get(stateKey)
+	previous, _ := existing.(map[string]any)
 	activated := make(map[string]any)
 	for _, name := range ActivatedSkillNames(existing) {
-		activated[name] = true
+		if position, ok := previous[name]; ok {
+			activated[name] = position
+		} else if _, ok := activated[name]; !ok {
+			activated[name] = float64(len(activated) + 1)
+		}
 	}
-	// Always write the map form, even when skillName is already present, so
-	// state saved in the legacy list form is migrated on the next load.
-	activated[skillName] = true
+	if _, ok := activated[skillName]; !ok {
+		activated[skillName] = float64(len(activated) + 1)
+	}
 	ctx.State().Set(stateKey, activated) //nolint:errcheck
 }
 
-// ActivatedSkillNames returns the skill names stored under
-// ActivatedSkillsStateKey, sorted. It accepts the current map form and the
-// legacy list form ([]string or []any).
+// ActivatedSkillNames returns skill names in activation order. Legacy boolean
+// entries sort first by name, and legacy lists keep their stored order.
 func ActivatedSkillNames(value any) []string {
 	var result []string
 	switch activatedSkills := value.(type) {
 	case map[string]any:
 		for name, active := range activatedSkills {
-			if ok, _ := active.(bool); ok && name != "" {
+			position, _ := active.(float64)
+			if name != "" && (active == true || position > 0) {
 				result = append(result, name)
 			}
 		}
+		slices.SortFunc(result, func(a, b string) int {
+			aPosition, _ := activatedSkills[a].(float64)
+			bPosition, _ := activatedSkills[b].(float64)
+			return cmp.Or(cmp.Compare(aPosition, bPosition), cmp.Compare(a, b))
+		})
 	case []string:
 		for _, name := range activatedSkills {
 			if name != "" {
@@ -89,8 +98,7 @@ func ActivatedSkillNames(value any) []string {
 			}
 		}
 	}
-	slices.Sort(result)
-	return slices.Compact(result)
+	return result
 }
 
 // LoadSkillArgs represents the input to load a skill.
