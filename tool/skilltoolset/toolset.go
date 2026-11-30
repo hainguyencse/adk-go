@@ -17,6 +17,8 @@ package skilltoolset
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"google.golang.org/adk/agent"
 	"google.golang.org/adk/internal/utils"
@@ -129,7 +131,7 @@ func (ts *SkillToolset) Tools(ctx agent.ReadonlyContext) ([]tool.Tool, error) {
 		return result, nil
 	}
 
-	additionalToolNames := make(map[string]bool)
+	var additionalToolNames []string
 	if !ts.preloadAdditionalTools {
 		var err error
 		additionalToolNames, err = ts.resolveAdditionalToolNamesFromState(ctx)
@@ -158,9 +160,7 @@ func (ts *SkillToolset) Tools(ctx agent.ReadonlyContext) ([]tool.Tool, error) {
 		}
 	}
 	if ts.preloadAdditionalTools {
-		for name := range candidates {
-			additionalToolNames[name] = true
-		}
+		additionalToolNames = slices.Sorted(maps.Keys(candidates))
 	}
 
 	existing := make(map[string]bool, len(result))
@@ -168,7 +168,7 @@ func (ts *SkillToolset) Tools(ctx agent.ReadonlyContext) ([]tool.Tool, error) {
 		existing[t.Name()] = true
 	}
 
-	for name := range additionalToolNames {
+	for _, name := range additionalToolNames {
 		t, ok := candidates[name]
 		if !ok {
 			continue
@@ -183,15 +183,15 @@ func (ts *SkillToolset) Tools(ctx agent.ReadonlyContext) ([]tool.Tool, error) {
 	return result, nil
 }
 
-// resolveAdditionalToolNamesFromState returns the set of additional tool names
-// requested by currently activated skills, read from invocation state.
-func (ts *SkillToolset) resolveAdditionalToolNamesFromState(ctx agent.ReadonlyContext) (map[string]bool, error) {
+// resolveAdditionalToolNamesFromState lists tools in skill activation order,
+// preserving the declared order within each skill.
+func (ts *SkillToolset) resolveAdditionalToolNamesFromState(ctx agent.ReadonlyContext) ([]string, error) {
 	activatedSkills, err := ts.getActivatedSkills(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("get activated skills: %w", err)
 	}
 
-	toolNames := make(map[string]bool)
+	var toolNames []string
 	for _, skillName := range activatedSkills {
 		fm, err := ts.source.LoadFrontmatter(ctx, skillName)
 		if err != nil {
@@ -208,7 +208,7 @@ func (ts *SkillToolset) resolveAdditionalToolNamesFromState(ctx agent.ReadonlyCo
 		items, _ := raw.([]any)
 		for _, item := range items {
 			if name, ok := item.(string); ok && name != "" {
-				toolNames[name] = true
+				toolNames = append(toolNames, name)
 			}
 		}
 	}

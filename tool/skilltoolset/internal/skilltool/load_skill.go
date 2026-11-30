@@ -16,29 +16,28 @@
 package skilltool
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
+	"sync"
 
+	"google.golang.org/adk/internal/toolinternal"
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
 	"google.golang.org/adk/tool/skilltoolset/skill"
 )
 
+// activationMu protects the read, append, and write of the shared skill list.
+var activationMu sync.Mutex
+
 // ActivatedSkillsStateKey returns the state key that holds the skills
 // activated by the given agent.
 func ActivatedSkillsStateKey(agentName string) string {
-	return fmt.Sprintf("_adk_activated_skill_%s", agentName)
+	return toolinternal.ActivatedSkillStatePrefix + agentName
 }
 
-// recordActivation writes skillName into the per-agent activated-skills set in
-// state so that SkillToolset.Tools() can later resolve adk_additional_tools.
+// recordActivation appends a newly activated skill to the agent's skill list.
 // It silently no-ops when ctx is incomplete (e.g. in unit tests).
-//
-// The set is stored as map[string]any{skillName: true} rather than a list.
-// Parallel tool calls each get their own state delta, and those deltas are
-// deep-merged afterwards: maps are merged key by key, while a list from one
-// call would overwrite the list from another, losing activations when several
-// load_skill calls run in the same model response.
 func recordActivation(ctx tool.Context, skillName string) {
 	if ctx == nil {
 		return
@@ -52,30 +51,30 @@ func recordActivation(ctx tool.Context, skillName string) {
 	if agentName == "" {
 		return
 	}
+	activationMu.Lock()
+	defer activationMu.Unlock()
+
+	state := ctx.State()
 	stateKey := ActivatedSkillsStateKey(agentName)
-	existing, _ := ctx.State().Get(stateKey)
-	activated := make(map[string]any)
-	for _, name := range ActivatedSkillNames(existing) {
-		activated[name] = true
+	existing, _ := state.Get(stateKey)
+	activated := ActivatedSkillNames(existing)
+	if !slices.Contains(activated, skillName) {
+		activated = append(activated, skillName)
 	}
-	// Always write the map form, even when skillName is already present, so
-	// state saved in the legacy list form is migrated on the next load.
-	activated[skillName] = true
-	ctx.State().Set(stateKey, activated) //nolint:errcheck
+	state.Set(stateKey, activated) //nolint:errcheck
 }
 
-// ActivatedSkillNames returns the skill names stored under
-// ActivatedSkillsStateKey, sorted. It accepts the current map form and the
-// legacy list form ([]string or []any).
+// ActivatedSkillNames returns a copy of the active skills in activation order.
+// It also reads legacy maps whose values are activation positions or booleans.
 func ActivatedSkillNames(value any) []string {
 	var result []string
 	switch activatedSkills := value.(type) {
 	case map[string]any:
-		for name, active := range activatedSkills {
-			if ok, _ := active.(bool); ok && name != "" {
-				result = append(result, name)
-			}
-		}
+		return legacyActivatedSkillNames(activatedSkills)
+	case map[string]float64:
+		return legacyActivatedSkillNames(activatedSkills)
+	case map[string]bool:
+		return legacyActivatedSkillNames(activatedSkills)
 	case []string:
 		for _, name := range activatedSkills {
 			if name != "" {
@@ -89,8 +88,23 @@ func ActivatedSkillNames(value any) []string {
 			}
 		}
 	}
-	slices.Sort(result)
-	return slices.Compact(result)
+	return result
+}
+
+func legacyActivatedSkillNames[T any](skills map[string]T) []string {
+	var names []string
+	for name, value := range skills {
+		position, _ := any(value).(float64)
+		if name != "" && (any(value) == true || position > 0) {
+			names = append(names, name)
+		}
+	}
+	slices.SortFunc(names, func(a, b string) int {
+		aPosition, _ := any(skills[a]).(float64)
+		bPosition, _ := any(skills[b]).(float64)
+		return cmp.Or(cmp.Compare(aPosition, bPosition), cmp.Compare(a, b))
+	})
+	return names
 }
 
 // LoadSkillArgs represents the input to load a skill.

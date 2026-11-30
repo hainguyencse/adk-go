@@ -1231,8 +1231,19 @@ func (f *Flow) handleFunctionCalls(ctx agent.InvocationContext, toolsDict map[st
 	}
 	platform.RunTasks(ctx, tasks)
 	mergedEvent, err = mergeParallelFunctionResponseEvents(fnResponseEvents)
-	if err != nil {
+	if err != nil || mergedEvent == nil {
 		return mergedEvent, err
+	}
+	if len(fnCalls) > 1 {
+		// Skill activations update the shared state in write order. Keep the
+		// latest list when merging tool responses in model call order.
+		for key := range mergedEvent.Actions.StateDelta {
+			if strings.HasPrefix(key, toolinternal.ActivatedSkillStatePrefix) {
+				if latest, err := ctx.Session().State().Get(key); err == nil {
+					mergedEvent.Actions.StateDelta[key] = latest
+				}
+			}
+		}
 	}
 	return mergedEvent, nil
 }

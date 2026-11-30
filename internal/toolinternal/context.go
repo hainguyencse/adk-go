@@ -21,6 +21,9 @@ import (
 	"google.golang.org/adk/tool/toolconfirmation"
 )
 
+// ActivatedSkillStatePrefix identifies the per-agent list of active skills.
+const ActivatedSkillStatePrefix = "_adk_activated_skill_"
+
 // NewToolContext constructs a tool.Context (an alias for agent.Context) for
 // a tool execution. See agent.NewToolContext for details.
 func NewToolContext(ctx agent.InvocationContext, functionCallID string, actions *session.EventActions, confirmation *toolconfirmation.ToolConfirmation) tool.Context {
