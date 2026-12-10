@@ -79,4 +79,20 @@ type RunConfig struct {
 	// does not follow the instruction to call a tool only once).
 	// Note: Only the tool result is reused; tool side effects (state/artifact deltas) are only applied once from the first execution.
 	DedupeToolCalls bool
+
+	// Optional. Whether a live run updates the model's system instruction and
+	// tools in place when session state changes or a model turn ends. Nil means
+	// enabled, matching adk-python's enable_live_context_updates default.
+	// Updates need a Gemini 3.x or newer Live model; other models keep the
+	// instruction and tools they connected with.
+	EnableLiveContextUpdates *bool
+}
+
+// LiveContextUpdatesEnabled reports whether live context updates are enabled.
+// They default to enabled when EnableLiveContextUpdates is nil.
+func (c *RunConfig) LiveContextUpdatesEnabled() bool {
+	if c == nil || c.EnableLiveContextUpdates == nil {
+		return true
+	}
+	return *c.EnableLiveContextUpdates
 }

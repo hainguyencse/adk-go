@@ -21,6 +21,7 @@ import (
 
 	"google.golang.org/genai"
 
+	"google.golang.org/adk/internal/llminternal/googlellm"
 	"google.golang.org/adk/model"
 )
 
@@ -64,6 +65,8 @@ func isGemini38Live(modelName string) bool {
 func shouldConvertFileDataPartsToText(modelName string, backend genai.Backend) bool {
 	return backend == genai.BackendVertexAI && isGemini38Live(modelName)
 }
+
+var _ model.LiveContextUpdater = (*liveConnection)(nil)
 
 func (c *liveConnection) SendHistory(contents []*genai.Content) error {
 	if len(contents) == 0 {
@@ -209,6 +212,16 @@ func (c *liveConnection) SendRealtime(input *genai.LiveRealtimeInput) error {
 	}
 
 	return nil
+}
+
+// SendContextUpdate replaces the system instruction or tools of the open
+// session. Only Gemini 3.x or newer Live models support it.
+func (c *liveConnection) SendContextUpdate(update genai.LiveClientContextUpdate) error {
+	if !googlellm.IsGemini3OrNewerLive(c.modelName) {
+		return fmt.Errorf("%w: context updates need a Gemini 3.x Live model, not %q",
+			model.ErrLiveContextUpdateUnsupported, c.modelName)
+	}
+	return c.session.SendContextUpdate(update)
 }
 
 func (c *liveConnection) receive(ctx context.Context) (<-chan *genai.LiveServerMessage, <-chan error) {

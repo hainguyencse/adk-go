@@ -17,10 +17,16 @@ package model
 
 import (
 	"context"
+	"errors"
 	"iter"
 
 	"google.golang.org/genai"
 )
+
+// ErrLiveContextUpdateUnsupported is returned by
+// LiveContextUpdater.SendContextUpdate when the connected model cannot change
+// its system instruction or tools in place.
+var ErrLiveContextUpdateUnsupported = errors.New("live context update is not supported by this model")
 
 // LLM provides the access to the underlying LLM.
 type LLM interface {
@@ -98,4 +104,15 @@ type LiveConnection interface {
 	SendRealtime(input *genai.LiveRealtimeInput) error
 	Receive(ctx context.Context) (<-chan *LLMResponse, <-chan error)
 	Close() error
+}
+
+// LiveContextUpdater is an optional capability of a LiveConnection that can
+// replace the system instruction or tools of the open connection.
+//
+// A nil SystemInstruction keeps the current instruction; a nil Tools keeps the
+// current tools. A non-nil Tools replaces them, even with an empty list.
+// Implementations return ErrLiveContextUpdateUnsupported when the connected
+// model cannot take the update.
+type LiveContextUpdater interface {
+	SendContextUpdate(update genai.LiveClientContextUpdate) error
 }
