@@ -261,6 +261,10 @@ func (f *Flow) RunLive(ctx agent.InvocationContext) iter.Seq2[*session.Event, er
 				return
 			}
 
+			// Keeps the connection's system instruction and tools up to date.
+			// Shared so the receiver can report turn ends to the sender.
+			contextUpdater := newLiveContextUpdater(ctx, f, liveConn, req)
+
 			// Receiver
 			go func() {
 				defer close(receiverDone)
@@ -286,13 +290,18 @@ func (f *Flow) RunLive(ctx agent.InvocationContext) iter.Seq2[*session.Event, er
 
 						// TODO: Enable Resumability when disconnect suddendly
 
+						if llmResponse.TurnComplete || llmResponse.Interrupted {
+							// Marked here because the session saves the turn's end later.
+							contextUpdater.markTurnEnded()
+						}
+
 						modelResponseEvent := session.NewEvent(ctx.InvocationID())
 						modelResponseEvent.Content = llmResponse.Content
 						modelResponseEvent.Author = f.getAuthorForEvent(ctx, llmResponse)
 						modelResponseEvent.OutputTranscription = llmResponse.OutputTranscription
 						modelResponseEvent.InputTranscription = llmResponse.InputTranscription
 
-						for ev, err := range f.postprocessLive(ctx, req, llmResponse, modelResponseEvent) {
+						for ev, err := range f.postprocessLive(ctx, contextUpdater.current(), llmResponse, modelResponseEvent) {
 							if err != nil {
 								liveCh <- liveResult{err: err}
 								return
@@ -420,6 +429,8 @@ func (f *Flow) RunLive(ctx agent.InvocationContext) iter.Seq2[*session.Event, er
 					// Close current session and wait for goroutine to exit.
 					closeSession()
 					<-receiverDone
+					// Reconnect with the latest instruction and tools.
+					req = contextUpdater.current()
 
 					// The receiver sends the function response event to liveCh before
 					// signaling transferAgentCh. If select picked transferAgentCh first,
@@ -500,12 +511,54 @@ func (f *Flow) RunLive(ctx agent.InvocationContext) iter.Seq2[*session.Event, er
 					log.Info(ctx, "Reconnect session")
 					closeSession()
 					<-receiverDone
+					// Reconnect with the latest instruction and tools.
+					req = contextUpdater.current()
 					break sendLoop
 
 					// User Event -> LiveRequestQueue -> LLM
 				case liveReq, ok := <-liveRequestQueue.Chan():
 					if !ok || liveReq.Close {
 						return
+					}
+
+					isFuncResp := liveReq.Content != nil && hasFunctionResponse(liveReq.Content)
+					// The state change goes on the user content event, unless there
+					// is none or realtime input is sent before it.
+					contentEventCreated := liveReq.Content != nil && !isFuncResp
+					hasRealtime := liveReq.Realtime != nil
+
+					if isFuncResp && contextUpdater.enabled {
+						// The receiver queues a function response right after handing
+						// its event to liveCh. Save that event first, so the tool's
+						// state changes are in the session before the rebuild.
+						for pending := true; pending; {
+							select {
+							case result := <-liveCh:
+								if result.err != nil {
+									yield(nil, result.err)
+									return
+								}
+								if result.event != nil && !yield(result.event, nil) {
+									return
+								}
+							default:
+								pending = false
+							}
+						}
+					}
+
+					if len(liveReq.StateDelta) > 0 && (!contentEventCreated || hasRealtime) {
+						stateEvent := session.NewEvent(ctx.InvocationID())
+						stateEvent.Author = "user"
+						stateEvent.Branch = ctx.Branch()
+						stateEvent.Actions.StateDelta = liveReq.StateDelta
+						if !yield(stateEvent, nil) {
+							return
+						}
+					}
+
+					if !contentEventCreated || hasRealtime {
+						contextUpdater.update(ctx)
 					}
 
 					if liveReq.Realtime != nil {
@@ -529,14 +582,6 @@ func (f *Flow) RunLive(ctx agent.InvocationContext) iter.Seq2[*session.Event, er
 						// Match Python's _send_to_model: persist user text content
 						// to the session so that sub-agents see it after transfer.
 						// Skip function responses - they are handled separately.
-						isFuncResp := false
-						for _, p := range liveReq.Content.Parts {
-							if p.FunctionResponse != nil {
-								isFuncResp = true
-								break
-							}
-						}
-
 						if !isFuncResp {
 							if liveReq.Content.Role == "" {
 								liveReq.Content.Role = "user"
@@ -547,9 +592,13 @@ func (f *Flow) RunLive(ctx agent.InvocationContext) iter.Seq2[*session.Event, er
 							userEvent.LLMResponse = model.LLMResponse{
 								Content: liveReq.Content,
 							}
+							if len(liveReq.StateDelta) > 0 && !hasRealtime {
+								userEvent.Actions.StateDelta = liveReq.StateDelta
+							}
 							if !yield(userEvent, nil) {
 								return
 							}
+							contextUpdater.update(ctx)
 						}
 
 						err := liveConn.SendContent(liveReq.Content)

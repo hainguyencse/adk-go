@@ -61,6 +61,31 @@ func IsGemini25OrLower(model string) bool {
 	return version <= 2.5
 }
 
+// IsGemini3OrNewerLive reports whether the model is a Gemini 3.0 or later Live
+// model, excluding Live Translate models.
+// Mirrors adk-python's model_name_utils._is_gemini_3_or_newer_live.
+func IsGemini3OrNewerLive(model string) bool {
+	name := extractModelName(model)
+	if !strings.Contains(name, "-live") || isGeminiLiveTranslate(name) {
+		return false
+	}
+	matches := geminiModelVersionRegex.FindStringSubmatch(name)
+	if len(matches) < 2 {
+		return false
+	}
+	version, err := strconv.ParseFloat(matches[1], 64)
+	if err != nil {
+		return false
+	}
+	return version >= 3
+}
+
+// isGeminiLiveTranslate reports whether the extracted model name is a Gemini
+// Live Translate model of any version.
+func isGeminiLiveTranslate(name string) bool {
+	return strings.HasPrefix(name, "gemini-") && strings.Contains(name, "-live-translate")
+}
+
 // IsGeminiAPIVariant returns true if the model is a Gemini API model (not Vertex AI).
 func IsGeminiAPIVariant(llm model.LLM) bool {
 	return GetGoogleLLMVariant(llm) == genai.BackendGeminiAPI

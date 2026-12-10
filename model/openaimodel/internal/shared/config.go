@@ -203,6 +203,11 @@ var UnsupportedConfigFields = []ConfigField{
 	}},
 	{Name: "ModelArmorConfig", IsSet: func(c *genai.GenerateContentConfig) bool { return c.ModelArmorConfig != nil }},
 	{Name: "AudioTranscriptionConfig", IsSet: func(c *genai.GenerateContentConfig) bool { return c.AudioTranscriptionConfig != nil }},
+	{Name: "ContinuationToken", IsSet: func(c *genai.GenerateContentConfig) bool { return c.ContinuationToken != nil }},
+	{Name: "AutomaticContinuation", IsSet: func(c *genai.GenerateContentConfig) bool { return c.AutomaticContinuation != nil }},
+	{Name: "GenerationOutputConfig", IsSet: func(c *genai.GenerateContentConfig) bool { return c.GenerationOutputConfig != nil }},
+	{Name: "Store", IsSet: func(c *genai.GenerateContentConfig) bool { return c.Store != nil }},
+	{Name: "CacheControl", IsSet: func(c *genai.GenerateContentConfig) bool { return c.CacheControl != nil }},
 }
 
 // ConfigField names a GenerateContentConfig field alongside a predicate

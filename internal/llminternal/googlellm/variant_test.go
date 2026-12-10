@@ -110,3 +110,25 @@ func (m *mockGoogleLLM) Name() string {
 }
 
 var _ GoogleLLM = (*mockGoogleLLM)(nil)
+
+func TestIsGemini3OrNewerLive(t *testing.T) {
+	tests := []struct {
+		model string
+		want  bool
+	}{
+		{"gemini-3.1-flash-live-preview", true},
+		{"models/gemini-3.1-flash-live-preview", true},
+		{"projects/p/locations/l/publishers/google/models/gemini-3.8-live", true},
+		{"gemini-4.0-flash-live", true},
+		{"gemini-2.5-flash-native-audio-preview-09-2025", false},
+		{"gemini-2.0-flash-live-001", false},
+		{"gemini-3.5-live-translate", false},
+		{"gemini-3.1-flash", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		if got := IsGemini3OrNewerLive(tt.model); got != tt.want {
+			t.Errorf("IsGemini3OrNewerLive(%q) = %v, want %v", tt.model, got, tt.want)
+		}
+	}
+}

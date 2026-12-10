@@ -74,5 +74,8 @@ func NewGeminiTestClientConfig(t *testing.T, rrfile string) *genai.ClientConfig 
 	return &genai.ClientConfig{
 		HTTPClient: &http.Client{Transport: rr},
 		APIKey:     apiKey,
+		// genai v1.78.0 changed the Gemini API default version from v1beta to
+		// v1. Pin v1beta so the recorded httprr traces keep matching.
+		HTTPOptions: genai.HTTPOptions{APIVersion: "v1beta"},
 	}
 }
