@@ -404,6 +404,26 @@ func (f *Flow) RunLive(ctx agent.InvocationContext) iter.Seq2[*session.Event, er
 				<-receiverDone
 			}()
 
+			// flushPendingEvents yields (saves) events still in liveCh; false means stop.
+			// The receiver puts an event on liveCh, then signals another channel, and
+			// select may take the signal first: flush before a step that reads the session.
+			flushPendingEvents := func() bool {
+				for {
+					select {
+					case result := <-liveCh:
+						if result.err != nil {
+							yield(nil, result.err)
+							return false
+						}
+						if result.event != nil && !yield(result.event, nil) {
+							return false
+						}
+					default:
+						return true
+					}
+				}
+			}
+
 			// Sender
 		sendLoop:
 			for {
@@ -432,25 +452,9 @@ func (f *Flow) RunLive(ctx agent.InvocationContext) iter.Seq2[*session.Event, er
 					// Reconnect with the latest instruction and tools.
 					req = contextUpdater.current()
 
-					// The receiver sends the function response event to liveCh before
-					// signaling transferAgentCh. If select picked transferAgentCh first,
-					// that event is still buffered — drain it so it gets saved to the session.
-				drainLiveCh:
-					for {
-						select {
-						case result := <-liveCh:
-							if result.err != nil {
-								yield(nil, result.err)
-								return
-							}
-							if result.event != nil {
-								if !yield(result.event, nil) {
-									return
-								}
-							}
-						default:
-							break drainLiveCh
-						}
+					// Save the transfer_to_agent response before the next agent reads the session.
+					if !flushPendingEvents() {
+						return
 					}
 
 					// Clear the resumption handle: the session it belonged to is now
@@ -486,25 +490,8 @@ func (f *Flow) RunLive(ctx agent.InvocationContext) iter.Seq2[*session.Event, er
 					closeSession()
 					<-receiverDone
 
-					// Drain any pending event (e.g., the task_completed function response)
-					// for the same reason as the transferAgentCh drain above.
-				drainLiveChTaskCompleted:
-					for {
-						select {
-						case result := <-liveCh:
-							if result.err != nil {
-								yield(nil, result.err)
-								return
-							}
-							if result.event != nil {
-								if !yield(result.event, nil) {
-									return
-								}
-							}
-						default:
-							break drainLiveChTaskCompleted
-						}
-					}
+					// Save the task_completed response: RunLive returns, no later iteration would.
+					flushPendingEvents()
 					return
 
 				case <-reconnectCh:
@@ -527,23 +514,12 @@ func (f *Flow) RunLive(ctx agent.InvocationContext) iter.Seq2[*session.Event, er
 					contentEventCreated := liveReq.Content != nil && !isFuncResp
 					hasRealtime := liveReq.Realtime != nil
 
+					// Live context update reads the session (event count, state) to check if the
+					// instruction/tools must be resent. The tool's response event may still be in
+					// liveCh, unsaved, so flush it first or its StateDelta is missed.
 					if isFuncResp && contextUpdater.enabled {
-						// The receiver queues a function response right after handing
-						// its event to liveCh. Save that event first, so the tool's
-						// state changes are in the session before the rebuild.
-						for pending := true; pending; {
-							select {
-							case result := <-liveCh:
-								if result.err != nil {
-									yield(nil, result.err)
-									return
-								}
-								if result.event != nil && !yield(result.event, nil) {
-									return
-								}
-							default:
-								pending = false
-							}
+						if !flushPendingEvents() {
+							return
 						}
 					}
 

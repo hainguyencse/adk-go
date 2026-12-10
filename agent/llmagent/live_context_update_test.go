@@ -136,6 +136,13 @@ type liveHarness struct {
 
 func startLive(t *testing.T, conn *liveFakeConn, cfg llmagent.Config, runCfg agent.RunConfig, state map[string]any) *liveHarness {
 	t.Helper()
+	return startLiveWithHook(t, conn, cfg, runCfg, state, nil)
+}
+
+// startLiveWithHook is startLive with onEvent called for every event RunLive
+// yields; RunLive's send loop waits while onEvent runs.
+func startLiveWithHook(t *testing.T, conn *liveFakeConn, cfg llmagent.Config, runCfg agent.RunConfig, state map[string]any, onEvent func(*session.Event)) *liveHarness {
+	t.Helper()
 	cfg.Name = "live_agent"
 	cfg.Model = &liveFakeLLM{conn: conn}
 	a, err := llmagent.New(cfg)
@@ -159,9 +166,13 @@ func startLive(t *testing.T, conn *liveFakeConn, cfg llmagent.Config, runCfg age
 	runCfg.ResponseModalities = []genai.Modality{genai.ModalityText}
 	go func() {
 		defer close(h.done)
-		for _, err := range r.RunLive(t.Context(), "user", "session", h.queue, runCfg) {
+		for ev, err := range r.RunLive(t.Context(), "user", "session", h.queue, runCfg) {
 			if err != nil {
 				h.errs = append(h.errs, err)
+				continue
+			}
+			if onEvent != nil {
+				onEvent(ev)
 			}
 		}
 	}()
@@ -349,5 +360,49 @@ func TestLiveContextUpdate_UnsupportedModelStopsUpdates(t *testing.T) {
 
 	if sent, updates := conn.snapshot(); len(updates) != 1 {
 		t.Errorf("got %d context updates, want 1 before updates stop; sent: %v", len(updates), sent)
+	}
+}
+
+// A tool that changes state only through its event's StateDelta, without
+// ctx.State().Set, must still update the instruction before its response is
+// sent. That needs the function response event saved before the rebuild.
+//
+// A slow client holds the send loop on the function call event while the tool
+// runs, so the function response event (liveCh) and the function response
+// request (queue) are both ready when the loop selects again: the case where
+// the send loop could rebuild before the event is saved.
+func TestLiveContextUpdate_ToolStateDeltaOnly(t *testing.T) {
+	setTier, err := functiontool.New(functiontool.Config{Name: "set_tier", Description: "Sets the tier."},
+		func(ctx tool.Context, args setTierArgs) (map[string]any, error) {
+			if ctx.Actions().StateDelta == nil {
+				ctx.Actions().StateDelta = map[string]any{}
+			}
+			ctx.Actions().StateDelta["tier"] = args.Tier
+			return map[string]any{"ok": true}, nil
+		})
+	if err != nil {
+		t.Fatalf("functiontool.New: %v", err)
+	}
+	conn := newLiveFakeConn()
+	slowClient := func(ev *session.Event) {
+		if len(ev.FunctionCalls()) > 0 {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	h := startLiveWithHook(t, conn, llmagent.Config{
+		Instruction: "Customer tier: {tier}.",
+		Tools:       []tool.Tool{setTier},
+	}, agent.RunConfig{}, map[string]any{"tier": "basic"}, slowClient)
+
+	h.sendText(t, "hi")
+	conn.resps <- &model.LLMResponse{Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{
+		FunctionCall: &genai.FunctionCall{ID: "call-1", Name: "set_tier", Args: map[string]any{"tier": "gold"}},
+	}}}}
+	conn.waitFor(t, "update")
+	conn.waitFor(t, "content") // the function response
+
+	_, updates := conn.snapshot()
+	if got := instructionText(updates[0].SystemInstruction); !strings.Contains(got, "Customer tier: gold.") {
+		t.Errorf("instruction = %q, want it to contain %q", got, "Customer tier: gold.")
 	}
 }
