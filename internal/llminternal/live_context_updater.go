@@ -107,11 +107,8 @@ func newLiveContextUpdater(ctx agent.InvocationContext, f *Flow, conn model.Live
 	u := &liveContextUpdater{flow: f, req: req}
 	u.turnEnded.Store(true)
 
-	cfg := ctx.RunConfig()
-	if !cfg.LiveContextUpdatesEnabled() || (cfg != nil && cfg.SupportCFC) {
-		return u
-	}
-	if unknown := unknownLiveProcessors(f); unknown > 0 {
+	unknown := unknownLiveProcessors(f)
+	if unknown > 0 {
 		log.Info(ctx, "Live context updates are off: a rebuild cannot rerun some request processors",
 			"agent", ctx.Agent().Name(), "unknown_processors", unknown)
 		return u

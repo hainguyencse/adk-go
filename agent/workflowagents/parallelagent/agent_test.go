@@ -348,9 +348,8 @@ func newGeminiModelForTest(t *testing.T, modelName, agentName string) model.LLM 
 	}
 
 	model, err := gemini.NewModel(t.Context(), modelName, &genai.ClientConfig{
-		HTTPClient:  &http.Client{Transport: transport},
-		APIKey:      apiKey,
-		HTTPOptions: genai.HTTPOptions{APIVersion: "v1beta"}, // match recorded traces
+		HTTPClient: &http.Client{Transport: transport},
+		APIKey:     apiKey,
 	})
 	if err != nil {
 		t.Fatalf("Failed to create Gemini model: %v", err)
